@@ -1,21 +1,24 @@
 name: release
 
-# Publishing is driven by a tag, never by a branch. The tag must equal `v` plus
-# the version in Cargo.toml, so the thing that ran is a thing that can be named.
+# Automated publishing is DISABLED in this workflow. It is a manual dry-run
+# rehearsal only: `workflow_dispatch`, no tag trigger, no publish job, no
+# OIDC permission, and no build cache in any job.
 #
-# Trusted publishing: the publish job asks crates.io for a short-lived token
-# over OIDC. There is no CARGO_REGISTRY_TOKEN secret in this repository.
-# crates.io cannot bootstrap a crate this way. The first publish of a new crate
-# is manual, through ~/work/rs/publish.sh. See RELEASE.md.
+# crates.io trusted publishing cannot create a new crate, so each crate's
+# first `0.0.0-alpha.0` upload is manual (see RELEASE.md). A `v*` tag push
+# must not be used for that first upload: there is no tag trigger here, and
+# a tag left behind for a version that was uploaded by hand would duplicate
+# the publish if tagged publishing is ever enabled later.
 #
-# The publish job sets no GitHub environment on purpose. The trusted publisher
-# saved on crates.io for this organisation has an empty environment, and
-# crates.io compares that field with the job's, so an environment on either side
-# alone fails the token exchange.
+# Enabling tagged OIDC publishing is a separate, reviewed change. It may
+# only happen after all three first uploads exist on crates.io and a
+# trusted publisher is configured for every crate. That future publish job
+# must pass `cache: "false"` to setup-rust, hold the OIDC permission alone,
+# and publish each named package explicitly (`cargo publish -p <crate>`):
+# this repository is a virtual workspace, so an unqualified
+# `cargo publish` at the root publishes nothing and means nothing.
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -30,104 +33,76 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # Runs on both triggers. On workflow_dispatch this job is the whole release:
-  # checks and `cargo publish --dry-run`, never a real publish.
+  # The whole workflow on a manual dispatch: checks and a lockstep-version
+  # guard, then one explicit dry run per package. Never a real publish.
   check:
     name: pre-publish checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
+      # Release jobs never restore or save a build cache.
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: release
+          cache: "false"
+
+      - uses: ./.github/actions/setup-vjs
+
+      - name: Check the lockstep workspace version
+        run: vjs .github/scripts/check-lockstep.vts
 
       - name: Format
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --all-targets --all-features
+        run: cargo test --locked --workspace --all-targets --all-features
 
-      - name: Package without publishing
-        run: cargo publish --dry-run
+      - name: Doctests
+        run: cargo test --locked --workspace --doc --all-features
 
-  version:
-    name: tag matches the crate version
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Compare the tag with Cargo.toml
+      - name: Documentation
         env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os
-          import sys
-          import tomllib
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --workspace --all-features --no-deps
 
-          with open("Cargo.toml", "rb") as handle:
-              manifest = tomllib.load(handle)
+      - name: Test neotales-crypto-file without default features
+        run: cargo test --locked -p neotales-crypto-file --no-default-features --all-targets
 
-          package = manifest.get("package")
-          if not isinstance(package, dict):
-              sys.exit("Cargo.toml has no [package] table")
-
-          version = package.get("version")
-          if not isinstance(version, str):
-              sys.exit(
-                  "Cargo.toml [package] version is not a literal string. "
-                  "This template expects a single crate, not an inherited workspace version."
-              )
-
-          tag = os.environ["TAG"]
-          expected = f"v{version}"
-          print(f"tag: {tag}")
-          print(f"Cargo.toml version: {version}")
-          if tag != expected:
-              print(f"::error::tag {tag} does not match {expected} from Cargo.toml")
-              sys.exit(1)
-          PY
-
-  publish:
-    name: publish to crates.io
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, version]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # No GitHub environment, deliberately. The trusted publisher stored on
-    # crates.io for this organisation has an empty environment, and crates.io
-    # compares that field with the job's. Setting `environment: release` here
-    # makes the OIDC token exchange fail with no other symptom. If someone ever
-    # does set an environment name on crates.io, this job must set that exact
-    # name. See RELEASE.md.
-    permissions:
-      id-token: write
-      contents: read
+  # One explicit dry run per publishable package. The three crates do not
+  # depend on each other, so no package's dry run waits on another's
+  # publication, and `fail-fast: false` keeps one failure from masking the
+  # other packages' results.
+  dry-run:
+    name: dry-run ${{ matrix.package }}
+    needs: [check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - neotales-crypto-aescbc
+          - neotales-crypto-aesgcm
+          - neotales-crypto-file
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
+      # Release jobs never restore or save a build cache.
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: release-publish
+          cache-key: dry-run
+          cache: "false"
 
-      # Fails when the crate does not exist on crates.io yet, or when the
-      # trusted publisher does not match this repository, this workflow file and
-      # an empty environment. That is the intended failure: there is nothing to
-      # fall back to, and no token to widen. See RELEASE.md for the first
-      # publish.
-      - name: Exchange the OIDC token for a crates.io token
-        id: auth
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-
-      - name: Publish
+      - name: Dry-run publish
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish
+          PACKAGE: ${{ matrix.package }}
+        run: cargo publish --dry-run --locked -p "$PACKAGE"

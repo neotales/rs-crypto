@@ -1,7 +1,8 @@
 name: ci
 
-# One crate, one repository. The template is copied to the repository root, so
-# there is no working-directory indirection here.
+# Three lockstep crates in one virtual workspace: neotales-crypto-file,
+# neotales-crypto-aesgcm, and neotales-crypto-aescbc. The root Cargo.toml has
+# no [package], so every Cargo command names the workspace explicitly.
 
 on:
   push:
@@ -32,10 +33,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-2025, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
+      # Non-privileged job: the cache may be restored, but setup-rust only
+      # saves it on the default branch, never from a pull request.
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ci
@@ -44,40 +49,52 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --all-targets --all-features
+        run: cargo test --locked --workspace --all-targets --all-features
+
+      # `--all-targets` does not run doctests, and the crate READMEs are the
+      # samples a caller copies, so doctests get a step of their own.
+      - name: Doctests
+        run: cargo test --locked --workspace --doc --all-features
 
       - name: Documentation
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --all-features --no-deps
+        run: cargo doc --locked --workspace --all-features --no-deps
+
+      # The sequential (no `parallel` feature) path of neotales-crypto-file
+      # is a supported configuration and must stay green on its own.
+      - name: Test neotales-crypto-file without default features (Linux)
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo test --locked -p neotales-crypto-file --no-default-features --all-targets
 
   msrv:
     name: msrv
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Installs 1.100.0, the channel in rust-toolchain.toml and the minimum
-      # supported version declared in Cargo.toml. Do not float to stable here:
-      # a job named msrv that tests stable proves nothing.
+      # supported version declared for every workspace member. Do not float
+      # to stable here: a job named msrv that tests stable proves nothing.
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: msrv
 
+      - uses: ./.github/actions/setup-vjs
+
+      # Every workspace member must declare the same minimum, not just the
+      # first package cargo happens to list.
       - name: Check the declared minimum Rust version
-        run: |
-          set -euo pipefail
-          declared=$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["rust_version"] or "")')
-          echo "rust-version: ${declared:-<unset>}"
-          if [ "$declared" != "1.100" ]; then
-            echo "::error::Cargo.toml must declare rust-version = \"1.100\", found ${declared:-<unset>}."
-            exit 1
-          fi
+        run: vjs .github/scripts/check-msrv.vts
 
       - name: Test on the minimum supported Rust version
-        run: cargo test --all-targets --all-features
+        run: cargo test --locked --workspace --all-targets --all-features
+
+      - name: Doctests on the minimum supported Rust version
+        run: cargo test --locked --workspace --doc --all-features

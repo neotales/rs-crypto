@@ -1,5 +1,5 @@
 name: Setup Rust
-description: Install the pinned toolchain and cache this pipeline's target directory only.
+description: Install the pinned toolchain and, for non-privileged jobs only, cache this pipeline's target directory.
 
 inputs:
   root:
@@ -8,7 +8,12 @@ inputs:
     default: "."
   cache-key:
     description: Cache key for this pipeline. One group's build must not fill another's cache.
-    required: true
+    required: false
+    default: ""
+  cache:
+    description: Restore the build cache when "true". Privileged, OIDC, release, and publish jobs must pass "false" so that no job holding publishing rights ever restores or saves a cache.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -35,10 +40,24 @@ runs:
           exit 1
         fi
 
+    - name: Require a key when caching
+      if: inputs.cache == 'true'
+      shell: bash
+      env:
+        CACHE_KEY: ${{ inputs.cache-key }}
+      run: test -n "$CACHE_KEY"
+
+    # When the cache is used at all, it is restore-only except on the
+    # default branch: pull requests (trusted or not) and feature branches
+    # restore a cache built on dev but never save one, so untrusted code
+    # cannot poison a cache that a later run restores. The save-if
+    # expression is evaluated by the cache action at save time.
     - name: Cache this pipeline's build
+      if: inputs.cache == 'true'
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       with:
         workspaces: ${{ inputs.root }} -> target
         prefix-key: rust-1.100.0
         cache-bin: false
         key: ${{ inputs.cache-key }}
+        save-if: ${{ github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}

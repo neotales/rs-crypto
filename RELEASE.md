@@ -1,108 +1,141 @@
 # Releasing
 
-Publishing runs from `release.yml`. It is driven by a tag and it authenticates
-with a short-lived crates.io token obtained over OIDC. There is no
-`CARGO_REGISTRY_TOKEN` secret in this repository.
+Automated publishing is **not enabled yet**. The only release workflow,
+`.github/workflows/release.yml`, is a manual dry-run rehearsal:
 
-## The version rule
+- it runs on `workflow_dispatch` only — there is no tag trigger, no push
+  trigger, and no publish job;
+- no job holds an OIDC permission, and there is no long-lived crates.io
+  token in GitHub secrets;
+- no job in it restores or saves a build cache (both jobs pass
+  `cache: "false"` to the Rust setup action);
+- it runs the workspace checks, confirms the three crates share one
+  lockstep version, and then runs `cargo publish --dry-run --locked` once
+  for each crate by name. It never uploads anything, whatever ref it is
+  started from.
 
-The tag is `v` plus the version in `Cargo.toml`. Tag `v0.3.1` publishes the
-crate only if `Cargo.toml` says `version = "0.3.1"`. The `version` job fails the
-run otherwise, so a tag can never publish a version that differs from what is in
-the tree.
+## Packages and versions
 
-Bump the version, commit, push, then tag that commit:
+This repository is a virtual Cargo workspace. The root `Cargo.toml` has no
+`[package]` table, so package commands must always name a crate with `-p`.
+The three publishable crates are:
+
+| Crate | Directory |
+| --- | --- |
+| `neotales-crypto-file` | `neotales-crypto-file/` |
+| `neotales-crypto-aesgcm` | `neotales-crypto-aesgcm/` |
+| `neotales-crypto-aescbc` | `neotales-crypto-aescbc/` |
+
+All three inherit one lockstep version from `[workspace.package] version`
+in the root manifest. Bump that single value to move all three together;
+never edit a per-crate version. The first release of each crate is
+`0.0.0-alpha.0` (see below). The three crates do not depend on one another,
+so their first uploads may happen in any order.
+
+## First publish: manual, pending
+
+None of the three crate names has been published to crates.io yet, so
+installation from crates.io is unavailable until the first uploads below
+have happened. crates.io trusted publishing cannot create a brand-new
+crate: the OIDC exchange needs a crate that exists and a trusted publisher
+configured on it.
+
+The first version of each crate, `0.0.0-alpha.0`, is therefore uploaded by
+hand, once per crate, by an authorized maintainer using the organisation's
+manual first-upload procedure. That procedure and its credential are kept
+outside this repository on purpose: no token, credential, or machine-local
+path belongs in this repository, in a workflow, or in shell history. The
+maintainer obtains the credential from the organisation credential store
+and runs the equivalent of `cargo publish --locked -p <crate>` from a
+clean tree at the reviewed commit.
+
+For each crate, in order:
+
+1. Confirm the reviewed commit is clean and the dry-run rehearsal below
+   passes on that exact commit.
+2. Hand the maintainer the exact commit and the one crate directory to
+   upload. Stop if the crate name or that version already exists on
+   crates.io, or if anything about the upload is ambiguous. Never retry
+   the same version blindly.
+3. After the upload, verify the public crates.io name, version, and
+   checksum against the locally verified `.crate` archive for that crate.
+
+Do **not** create or push a `v0.0.0-alpha.0` tag for the first uploads.
+There is no tag trigger to serve it, and a tag must never be left around
+pointing at a version that was uploaded by hand: if tagged publishing is
+enabled later, that tag would fire a second, duplicate publish of a
+version that already exists.
+
+Once all three first uploads exist and are verified, the maintainer
+configures a trusted publisher on each crate's crates.io settings:
+owner `neotales`, repository `rs-crypto`, workflow filename
+`release.yml`, and an empty environment. The environment field must match
+what the future publish job sets (empty, unless the job is changed to set
+the exact same name); a mismatch on either side fails the token exchange
+and nothing else. Only then may the crate be switched to Trusted
+Publishing Only mode, if desired.
+
+## Dry-run rehearsal
+
+Dispatch the `release` workflow manually, or run the same checks locally
+from a clean tree. The per-package dry runs are the release gate; always
+name the package, because an unqualified `cargo publish` at the virtual
+workspace root has no package to publish:
 
 ```sh
-cargo publish --dry-run
-git tag v0.3.1
-git push origin dev
-git push origin v0.3.1
+cargo publish --dry-run --locked -p neotales-crypto-file
+cargo publish --dry-run --locked -p neotales-crypto-aesgcm
+cargo publish --dry-run --locked -p neotales-crypto-aescbc
 ```
 
-The one exception is a new crate's first version, which is uploaded by hand and
-never from a tag. That is the next section.
+A dry run packages and verifies each crate (including compiling the
+packaged crate) and then aborts the upload, so it needs no credential and
+changes nothing on crates.io. The workflow's `check` job additionally
+runs formatting, Clippy, the full test suite and doctests, the Rustdoc
+build with warnings denied, the `neotales-crypto-file` no-default-features
+test, and a guard that the workspace still contains exactly the three
+expected publishable crates at one shared version.
 
-## First publish of a new crate
+## Enabling automated publishing later
 
-crates.io trusted publishing cannot create a brand-new crate. The OIDC exchange
-needs a crate that exists and a trusted publisher configured on it, so a cold
-start over OIDC is rejected by crates.io. Do not try to build one.
+Turning on tagged publishing is a separate, reviewed change, made only
+after all three manual first uploads above exist and every trusted
+publisher is configured. That change must:
 
-The first version of a new crate is `0.0.0-alpha.0`. Not `0.0.0-alpha.1` and
-not `0.1.0`. The first upload is manual, and a manual upload needs a version
-nothing else has claimed.
+- add a `v*` tag trigger and a guard that the tag equals `v` plus the
+  lockstep workspace version, failing otherwise;
+- publish each crate explicitly by name (`cargo publish --locked -p
+  <crate>`), one job or step per crate, never an unqualified root publish;
+- give only the publish job `id-token: write`, pass `cache: "false"` to
+  the Rust setup action there, and check on crates.io before uploading
+  that a version is not already present, so a re-run cannot duplicate an
+  upload;
+- keep manual dispatch a dry run only: a dispatch must never reach the
+  publish job, even when started from a tag.
 
-The first upload goes through `/home/dev/work/rs/publish.sh <dir>`. That script
-lives beside this folder, in `~/work/rs`, and is deliberately not copied into
-the crate repository: it is how the first version of every crate is uploaded,
-not part of any one crate.
+Until that change is reviewed and merged, do not add an `id-token`
+permission, a `CARGO_REGISTRY_TOKEN` secret, or a tag trigger to the
+release workflow.
 
-1. Set `version = "0.0.0-alpha.0"` in `Cargo.toml`, commit it, and leave the
-   working tree clean. Do not publish from a tree with uncommitted changes.
-2. Run the script with the crate's directory:
+## Rules that stay regardless
 
-   ```sh
-   ~/work/rs/publish.sh <dir>
-   ```
-
-   The script reads the token itself and passes it to `cargo` through the
-   environment. Do not put a token on the command line, in the repository, or
-   in shell history.
-3. Add the trusted publisher on crates.io, in the crate's settings:
-   owner `neotales`, repository name, workflow filename `release.yml`, and an
-   empty environment. Leave the environment field empty. The `publish` job in
-   `release.yml` does not set an environment, and crates.io compares the two
-   fields: an environment name here that the job does not set, or the reverse,
-   fails the token exchange and nothing else fails with it. If someone later
-   sets an environment name on crates.io, the job must set that exact name.
-4. Bump to the next version and let tags take over. Do not run `publish.sh`
-   for this crate again.
-
-The release run for that first version fails, because the version it would
-publish is already uploaded. The tag is provenance for the first version, not
-its publish trigger. Every later version publishes from its `v*` tag.
-
-If the crate name is taken on crates.io by someone else, stop. A rename is a
-different repository setup, not a flag.
-
-`cargo package` includes every tracked file, so `.github/` and `RELEASE.md`
-ship inside the published crate unless the manifest excludes them. That is
-harmless. Exclude them if package size matters. The README style guide lives
-at `~/work/rs/README.STYLE.md` and is not part of a crate.
-
-## Later releases
-
-1. Bump the version in `Cargo.toml` and commit it. `Cargo.lock` is committed on
-   purpose, so run `cargo build` and commit the updated lockfile with it. The
-   lockfile is what the scheduled audit checks.
-2. Push the commit.
-3. Tag it `vX.Y.Z` and push the tag.
-4. The workflow runs the checks, then `cargo publish --dry-run`, then publishes
-   with a token minted for that run.
-
-A manual run, `workflow_dispatch`, runs the checks and the dry run only. It
-never publishes, whatever branch it is started from.
-
-After the manual first upload is done, switch the crate to Trusted Publishing
-Only mode on crates.io. That rejects token publishes everywhere, so a token
-cannot publish this crate later.
-
-## What is not allowed
-
-- `pull_request_target` and `workflow_run` are not used anywhere, and must not
-  be added. Both can run untrusted code with publishing credentials in scope.
-- No long-lived crates.io token in GitHub secrets for this workflow. The job
-  reads `id-token: write` and nothing else.
-- No publishing from a branch. The tag check exists so the artifact has a name.
-- No republishing a version. crates.io rejects it. If a publish fails after the
-  upload was accepted, bump the patch version and release again.
+- No publishing from a dirty tree or an unreviewed commit. Build the
+  thing that will be named.
+- No republishing a version: crates.io rejects it. If an upload was
+  accepted and a later step fails, bump the lockstep version and release
+  again from a new commit.
+- `pull_request_target` and `workflow_run` are not used anywhere and must
+  not be added; both can run untrusted code with credentials in scope.
+- No build cache in privileged, OIDC, release, or publish jobs. In
+  ordinary CI the cache restores on pull requests without saving; only
+  the default branch saves (see `.github/actions/setup-rust`).
 
 ## Failure modes
 
 | Symptom | Cause |
 | --- | --- |
-| `version` job: tag does not match `vX.Y.Z` | `Cargo.toml` version and the tag disagree. Delete the tag, fix, re-tag. |
-| Publish job: OIDC exchange fails | The crate does not exist yet, or the trusted publisher does not match: wrong repository, wrong workflow filename, or an environment name that is set on one side and not the other. |
-| Publish job: version already uploaded | The version was published before, usually by the manual first release. Bump the version. |
-| Publish job: `cargo publish` rejects the token | Trusted Publishing Only mode is on and the crate has no trusted publisher configured. |
+| Dry-run job: lockstep check fails | The workspace no longer contains exactly the three expected publishable crates at one shared version. Fix the manifests; do not loosen the guard. |
+| Dry-run job: package verification fails | The packaged crate does not compile or test clean. Fix on a new commit and re-dispatch; never publish around it. |
+| Manual upload: version already exists | That crate version was already uploaded, usually by an earlier manual attempt. Stop, verify what is on crates.io, and bump the lockstep version if a new upload is intended. |
+| Manual upload: crate name is taken | Stop. A rename is a different repository setup, not a flag. |
+| Future OIDC exchange fails (once enabled) | The crate does not exist yet, or the trusted publisher does not match: wrong repository, wrong workflow filename, or an environment set on only one side. |

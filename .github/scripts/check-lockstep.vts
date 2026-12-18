@@ -1,0 +1,27 @@
+import { execSync } from "vael:exec";
+import process from "node:process";
+
+const result = execSync(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], { stdout: "piped", stderr: "inherit" });
+if (!result.success) process.exit(result.code || 1);
+const metadata = JSON.parse(result.text()) as {
+  packages: Array<{ id: string; name: string; version: string; publish: null | string[] }>;
+  workspace_members: string[];
+};
+const members = new Set(metadata.workspace_members);
+const packages = metadata.packages.filter((pkg) => members.has(pkg.id));
+const expected = new Set(["neotales-crypto-file", "neotales-crypto-aesgcm", "neotales-crypto-aescbc"]);
+if (members.size !== expected.size || packages.length !== members.size || packages.some(pkg => !expected.has(pkg.name))) {
+  console.error("::error::workspace must contain exactly the three expected members");
+  process.exit(1);
+}
+if (packages.some(pkg => pkg.publish !== null)) {
+  console.error("::error::every workspace member must be publishable (no publish = false)");
+  process.exit(1);
+}
+const versions = new Set(packages.map(pkg => pkg.version));
+if (versions.size !== 1) {
+  console.error(`::error::lockstep versions differ: ${packages.map(pkg => `${pkg.name} ${pkg.version}`).join(", ")}`);
+  process.exit(1);
+}
+for (const pkg of packages) console.log(`${pkg.name}: ${pkg.version}`);
+console.log(`checked ${packages.length} packages at lockstep version ${[...versions][0]}`);
