@@ -98,7 +98,8 @@ fn live_age_cli_bidirectional_pq_classic_and_ssh() {
     fs::write(&plain_path, &payload).expect("write plain");
 
     // 1. & 2. PQ bidirectional tests when installed `age-keygen` supports `-pq` (`age >= 1.3.0`).
-    let pq_target = if age_supports_pq(&dir) {
+    let pq_supported = age_supports_pq(&dir);
+    let pq_target = if pq_supported {
         // 1. Generate PQ key via `age-keygen -pq` -> encrypt in Rust -> decrypt with `age -d`.
         let pq_key_path = dir.join("age-pq.key");
         let out = Command::new("age-keygen")
@@ -197,8 +198,16 @@ fn live_age_cli_bidirectional_pq_classic_and_ssh() {
     };
 
     // 3. Classical X25519 bidirectional with `age-keygen` & `age`.
+    // `age-keygen` >= 1.4 generates a PQ hybrid key by default, so request a
+    // classic key explicitly whenever the `-pq` flag is supported. Older
+    // releases without `-pq` generate a classic key by default and reject
+    // the flag, hence the capability gate (the same probe as section 1).
     let classic_key_path = dir.join("age-classic.key");
-    let out_cl = Command::new("age-keygen")
+    let mut classic_cmd = Command::new("age-keygen");
+    if pq_supported {
+        classic_cmd.arg("-pq=false");
+    }
+    let out_cl = classic_cmd
         .arg("-o")
         .arg(&classic_key_path)
         .output()

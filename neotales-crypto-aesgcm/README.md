@@ -11,8 +11,10 @@ By [x0craft](https://github.com/x0craft).
 ## Install
 
 ```sh
-cargo add neotales-crypto-aesgcm
+cargo add neotales-crypto-aesgcm@0.0.0-alpha.0
 ```
+
+Installation from crates.io is unavailable until the first release is actually published; this prerelease is pending. Cargo does not normally select a prerelease for an unqualified `cargo add`, hence the explicit `@0.0.0-alpha.0`.
 
 `0.0.0-alpha.0` is this crate's package version. The envelope wire format it reads and writes is still version 1 (`FORMAT_VERSION = 1`); package version and wire version are independent. `EncryptOptions::default()` is the hardened profile (600,000 PBKDF2-SHA256 iterations); `EncryptOptions::dotnet_compat()` reproduces the .NET/JS profile at 60,000 iterations.
 

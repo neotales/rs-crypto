@@ -933,7 +933,9 @@ fn remediation_pqc_mixed_unknown_age_kdf_recovery_salt_and_pending_err() {
     assert_eq!(insp_a.slots[0].key_id, Some(rk.key_id()));
     assert_ne!(&rk_ct_a[50..122], &rk_ct_b[50..122]);
 
-    // 6. Security MEDIUM-4: batch containing framing/truncation error writes ZERO bytes to output.
+    // 6. Security MEDIUM-4: a framing/truncation error writes zero bytes only when the
+    // affected chunk shares a parallel batch; sequential batches write the
+    // authenticated prefix first (see the pinned limits below).
     let two_chunks: Vec<u8> = (0..(65_536 + 1024))
         .map(|i| u8::try_from(i & 0xff).unwrap_or(0))
         .collect();
@@ -948,27 +950,52 @@ fn remediation_pqc_mixed_unknown_age_kdf_recovery_salt_and_pending_err() {
         },
     )
     .unwrap();
-    // Truncate inside chunk 1 to < 16 bytes so batch 0 hits pending_err while chunk 0 is in batch!
+    // Truncate inside chunk 1 to < 16 bytes so a batch holding chunk 1 hits
+    // a framing error. Batch composition is pinned by the explicit limits
+    // below (`effective_threads` honors `max_threads` exactly), so the
+    // outcome does not depend on the host CPU count:
+    // - `max_threads = 1`: one-chunk batches in every feature mode, so the
+    //   authenticated first chunk is written before the truncation is seen
+    //   (documented prefix semantics of `open_stream`).
+    // - `max_threads = 8` with a 16 MiB in-flight budget: with the
+    //   `parallel` feature both chunks share one batch and the framing
+    //   error writes zero bytes; without the feature the batch size stays
+    //   1 and the prefix is written as above.
     let truncated_batch = &two_chunk_ct[..two_chunk_ct.len() - 1024 - 8];
-    let mut zero_output = Vec::new();
-    let err_trunc = open_stream(
-        Cursor::new(truncated_batch),
-        &mut zero_output,
-        &[UnlockCredential::RecoveryKey(&rk)],
-        DecryptOptions::default(),
-    )
-    .unwrap_err();
-    assert_eq!(err_trunc.code(), ErrorCode::Truncated);
-    if cfg!(feature = "parallel") {
-        assert!(
-            zero_output.is_empty(),
-            "open_stream must write 0 bytes when batch hits framing/truncation error"
-        );
-    } else {
-        // Sequential mode processes one chunk per batch, so the authenticated
-        // first chunk is written before the truncation in chunk 1 is seen
-        // (documented prefix semantics of `open_stream`).
-        assert_eq!(zero_output.as_slice(), &two_chunks[..65_536]);
+    let truncation_cases: [(NonZeroUsize, bool); 2] = [
+        (NonZeroUsize::new(1).unwrap(), false),
+        (NonZeroUsize::new(8).unwrap(), cfg!(feature = "parallel")),
+    ];
+    for (max_threads, expect_zero_output) in truncation_cases {
+        let limits = OpenLimits {
+            max_threads: Some(max_threads),
+            max_in_flight_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        let err_trunc = open_stream(
+            Cursor::new(truncated_batch),
+            &mut output,
+            &[UnlockCredential::RecoveryKey(&rk)],
+            DecryptOptions {
+                limits,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err_trunc.code(), ErrorCode::Truncated);
+        if expect_zero_output {
+            assert!(
+                output.is_empty(),
+                "open_stream must write 0 bytes when a parallel batch hits a framing/truncation error (max_threads={max_threads})"
+            );
+        } else {
+            assert_eq!(
+                output.as_slice(),
+                &two_chunks[..65_536],
+                "sequential batches must write the authenticated prefix before the truncation (max_threads={max_threads})"
+            );
+        }
     }
 
     // 7. API HIGH-3 & QA MEDIUM-5: EncryptOptions honors OpenLimits and KdfBudget wakeup on cancel.

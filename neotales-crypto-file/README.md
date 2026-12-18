@@ -11,10 +11,12 @@ By [x0craft](https://github.com/x0craft).
 ## Install
 
 ```sh
-cargo add neotales-crypto-file
+cargo add neotales-crypto-file@0.0.0-alpha.0
 ```
 
-The default feature set includes `parallel` (bounded `rayon` batching for large inputs). Use `cargo add neotales-crypto-file --no-default-features` for sequential chunk processing only.
+Installation from crates.io is unavailable until the first release is actually published; this prerelease is pending. Cargo does not normally select a prerelease for an unqualified `cargo add`, hence the explicit `@0.0.0-alpha.0`.
+
+The default feature set includes `parallel` (bounded `rayon` batching for large inputs). Use `cargo add neotales-crypto-file@0.0.0-alpha.0 --no-default-features` for sequential chunk processing only.
 
 `0.0.0-alpha.0` is this crate's package version. The `.vcrypt` wire format it writes is still version 1 (`format_version = 1`); package version and wire version are independent.
 
