@@ -3,6 +3,9 @@ name: ci
 # Three lockstep crates in one virtual workspace: neotales-crypto-file,
 # neotales-crypto-aesgcm, and neotales-crypto-aescbc. The root Cargo.toml has
 # no [package], so every Cargo command names the workspace explicitly.
+#
+# Jobs are split by lane so that each one fits the 10-minute timeout budget
+# on its own instead of one long job doing everything sequentially.
 
 on:
   push:
@@ -26,10 +29,10 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  check:
-    name: ${{ matrix.os }}
+  lint:
+    name: lint ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -43,7 +46,7 @@ jobs:
       # saves it on the default branch, never from a pull request.
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ci
+          cache-key: lint
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -51,37 +54,96 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+  test:
+    name: test ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: test
+
       - name: Test
         run: cargo test --locked --workspace --all-targets --all-features
 
-      # `--all-targets` does not run doctests, and the crate READMEs are the
-      # samples a caller copies, so doctests get a step of their own.
+  # `--all-targets` does not run doctests, and the crate READMEs are the
+  # samples a caller copies, so doctests run as their own lane.
+  doctests:
+    name: doctests ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: doctests
+
       - name: Doctests
         run: cargo test --locked --workspace --doc --all-features
+
+  documentation:
+    name: documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: documentation
 
       - name: Documentation
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --locked --workspace --all-features --no-deps
 
-      # The sequential (no `parallel` feature) path of neotales-crypto-file
-      # is a supported configuration and must stay green on its own.
-      - name: Test neotales-crypto-file without default features (Linux)
-        if: matrix.os == 'ubuntu-24.04'
-        run: cargo test --locked -p neotales-crypto-file --no-default-features --all-targets
-
-  msrv:
-    name: msrv
+  # The sequential (no `parallel` feature) path of neotales-crypto-file is
+  # a supported configuration and must stay green on its own.
+  no-default-features:
+    name: neotales-crypto-file without default features
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Installs 1.100.0, the channel in rust-toolchain.toml and the minimum
-      # supported version declared for every workspace member. Do not float
-      # to stable here: a job named msrv that tests stable proves nothing.
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: no-default-features
+
+      - name: Test neotales-crypto-file without default features
+        run: cargo test --locked -p neotales-crypto-file --no-default-features --all-targets
+
+  # Installs 1.100.0, the channel in rust-toolchain.toml and the minimum
+  # supported version declared for every workspace member. Do not float to
+  # stable here: a job named msrv that tests stable proves nothing.
+  msrv:
+    name: msrv
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: msrv
@@ -95,6 +157,19 @@ jobs:
 
       - name: Test on the minimum supported Rust version
         run: cargo test --locked --workspace --all-targets --all-features
+
+  msrv-doctests:
+    name: msrv doctests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: msrv-doctests
 
       - name: Doctests on the minimum supported Rust version
         run: cargo test --locked --workspace --doc --all-features

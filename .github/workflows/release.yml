@@ -17,6 +17,9 @@ name: release
 # and publish each named package explicitly (`cargo publish -p <crate>`):
 # this repository is a virtual workspace, so an unqualified
 # `cargo publish` at the root publishes nothing and means nothing.
+#
+# Checks are split into parallel lanes so that each job fits the 10-minute
+# timeout budget without a build cache. Every lane is read-only.
 
 on:
   workflow_dispatch:
@@ -33,12 +36,10 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The whole workflow on a manual dispatch: checks and a lockstep-version
-  # guard, then one explicit dry run per package. Never a real publish.
-  check:
-    name: pre-publish checks
+  lint:
+    name: lockstep, format, and clippy
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +48,7 @@ jobs:
       # Release jobs never restore or save a build cache.
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: release
+          cache-key: release-lint
           cache: "false"
 
       - uses: ./.github/actions/setup-vjs
@@ -61,29 +62,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
-      - name: Test
-        run: cargo test --locked --workspace --all-targets --all-features
-
-      - name: Doctests
-        run: cargo test --locked --workspace --doc --all-features
-
-      - name: Documentation
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --locked --workspace --all-features --no-deps
-
-      - name: Test neotales-crypto-file without default features
-        run: cargo test --locked -p neotales-crypto-file --no-default-features --all-targets
-
-  # One explicit dry run per publishable package. The three crates do not
-  # depend on each other, so no package's dry run waits on another's
-  # publication, and `fail-fast: false` keeps one failure from masking the
-  # other packages' results.
-  dry-run:
-    name: dry-run ${{ matrix.package }}
-    needs: [check]
+  # One lane per package, so the heavy neotales-crypto-file suite cannot
+  # push the lighter AES crates (or itself) past the timeout budget.
+  package-tests:
+    name: package tests ${{ matrix.package }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -99,7 +83,82 @@ jobs:
       # Release jobs never restore or save a build cache.
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: dry-run
+          cache-key: release-package-tests
+          cache: "false"
+
+      - name: Test package
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: cargo test --locked -p "$PACKAGE" --all-targets --all-features
+
+      - name: Package doctests
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: cargo test --locked -p "$PACKAGE" --doc --all-features
+
+  documentation:
+    name: documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Release jobs never restore or save a build cache.
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: release-documentation
+          cache: "false"
+
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --workspace --all-features --no-deps
+
+  no-default-features:
+    name: neotales-crypto-file without default features
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Release jobs never restore or save a build cache.
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: release-no-default-features
+          cache: "false"
+
+      - name: Test neotales-crypto-file without default features
+        run: cargo test --locked -p neotales-crypto-file --no-default-features --all-targets
+
+  # One explicit dry run per publishable package. The three crates do not
+  # depend on each other, so no package's dry run waits on another's
+  # publication, and `fail-fast: false` keeps one failure from masking the
+  # other packages' results.
+  dry-run:
+    name: dry-run ${{ matrix.package }}
+    needs: [lint, package-tests, documentation, no-default-features]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - neotales-crypto-aescbc
+          - neotales-crypto-aesgcm
+          - neotales-crypto-file
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Release jobs never restore or save a build cache.
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: release-dry-run
           cache: "false"
 
       - name: Dry-run publish
